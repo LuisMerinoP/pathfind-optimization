@@ -1,0 +1,10 @@
+[project]
+name = "playground"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "pygame>=2.6.1",
+]
