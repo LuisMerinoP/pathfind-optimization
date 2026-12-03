@@ -2,3 +2,4 @@
 /Slides_M3-Evolutionary_computation.pdf
 .venv/
 __pychache__
+/scripts/__pycache__
