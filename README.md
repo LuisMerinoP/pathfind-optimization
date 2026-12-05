@@ -147,3 +147,56 @@ uv run python scripts/draw_boxes.py scenarios/scenario1.csv scenarios/my_scenari
 | `U` | Undo the last rectangle |
 | `C` | Clear all rectangles |
 | `Q` / `Esc` | Quit |
+
+## Evolutionary algorithms
+
+### `evol-algorithms/differential_evolution.py` — Differential Evolution (DE/rand/1/bin)
+
+Optimizes the 8 free coordinates of P1..P4 with Differential Evolution. Constraints are handled with Deb's feasibility rules (feasible beats infeasible, shorter wins between feasible, lower penalty wins between infeasible). The best solution is validated with N = 10^6 and a margin of 0.1.
+
+```bash
+# Default parameters: population 80, F = 0.7, CR = 0.9, 300 generations, N = 1000, margin e^-2
+uv run python evol-algorithms/differential_evolution.py -p scenarios/scenario1.csv
+
+# Custom parameters and a fixed seed for reproducible runs
+uv run python evol-algorithms/differential_evolution.py -p scenarios/scenario2.csv -g 1000 --pop 80 -F 0.7 --cr 0.9 --seed 1
+```
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `-p`, `--path` | Scenario CSV file (required) | — |
+| `--pop` | Population size | `80` |
+| `-F` | Scale factor of the mutation | `0.7` |
+| `--cr` | Crossover rate | `0.9` |
+| `-g`, `--generations` | Number of generations | `300` |
+| `-n`, `--samples` | Resolution N during the optimization | `1000` |
+| `-m`, `--margin` | Safety margin during the optimization | `e^-2 ≈ 0.135` |
+| `--seed` | Random seed | random |
+| `--prune` / `--no-prune` | Skip the boxes the curve cannot reach when computing the penalty. Only a speed optimization: the results are identical | `--prune` |
+| `-o`, `--out` | Output folder | `evol-algorithms/results/<scenario>` |
+
+The output folder contains `history.csv` (best length, penalty and feasible count per generation), `progress.png` (progress curve), `path.png` (best path) and `best.txt` (the 8 coordinates). To inspect the result in the playground:
+
+```bash
+uv run python scripts/playground.py -p scenarios/scenario1.csv -x $(cat evol-algorithms/results/scenario1/best.txt)
+```
+
+### `evol-algorithms/de_driver.py` — watch DE in action
+
+Runs Differential Evolution live from a seed and animates it: every individual of the population is drawn as a faint curve (green if feasible, red if not), the best one in bold with its control points, and the progress curve fills in below. Every generation is stored, so you can go back and forth.
+
+```bash
+# Scenario 1 (default), reproducible run
+uv run python evol-algorithms/de_driver.py --seed 1
+
+# Another scenario, more generations, faster animation
+uv run python evol-algorithms/de_driver.py -p scenarios/scenario2.csv --seed 1 -g 500 --interval 50
+```
+
+It takes the same DE options as `differential_evolution.py` (`--pop`, `-F`, `--cr`, `-g`, `-n`, `-m`, `--seed`, `--prune` / `--no-prune`), plus `--interval` (milliseconds between generations, default `100`).
+
+| Input | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `Right` / `Left` | Next / previous generation |
+| Slider | Jump to any generation (computes the missing ones) |

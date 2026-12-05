@@ -8,3 +8,6 @@ dependencies = [
     "pydantic>=2.14.4",
     "pygame>=2.6.1",
 ]
+
+[tool.pyright]
+extraPaths = ["scripts"]

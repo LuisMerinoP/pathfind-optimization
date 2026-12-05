@@ -52,6 +52,9 @@ class Scenario(BaseModel):
         return np.array([[b.x1, b.x2, b.y1, b.y2] for b in self.boxes])
 
 
+CHUNK_SAMPLES = 64  # samples per chunk when pruning the penalty
+
+
 @lru_cache(maxsize=8)
 def curve_basis(N: int) -> np.ndarray:
     """Bernstein polynomials b_{5,k}(t_i) for t_i = i/N, i = 1..N, as an (N, 6) matrix.
@@ -65,7 +68,22 @@ def curve_basis(N: int) -> np.ndarray:
     return basis
 
 
-def sample_penalties(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
+def reachable_boxes(ctrl: np.ndarray, boxes: np.ndarray, margin: float) -> np.ndarray:
+    """Boolean mask of the boxes (expanded by the margin) that the curve can possibly touch.
+
+    A Bezier curve always lies inside the convex hull of its control points, so it also lies
+    inside their bounding rectangle. A box that does not overlap that rectangle gets a penalty
+    of exactly 0 at every sample and can be skipped without changing the result.
+    """
+
+    lower, upper = ctrl.min(axis=0), ctrl.max(axis=0)
+    x1, x2, y1, y2 = boxes.T
+    return (x1 - margin <= upper[0]) & (x2 + margin >= lower[0]) & (y1 - margin <= upper[1]) & (y2 + margin >= lower[1])
+
+
+def sample_penalties(
+    params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1, prune: bool = True
+) -> tuple[np.ndarray, np.ndarray]:
     """Penalty V_A(t_i) of every sample of the curve against every box.
 
     Parameters
@@ -78,6 +96,8 @@ def sample_penalties(params: PathParams, boxes: np.ndarray, N: int = 2000, margi
         Resolution N_V of the Riemann sum, by default 2000
     margin : float, optional
         Safety margin epsilon around the boxes, by default 0.1
+    prune : bool, optional
+        Only compute the boxes the curve can reach (see reachable_boxes); the others are 0. By default True
 
     Returns
     -------
@@ -85,25 +105,73 @@ def sample_penalties(params: PathParams, boxes: np.ndarray, N: int = 2000, margi
         The samples B(t_i) of the curve, of size (N, 2), and their penalties, of size (N, M).
     """
 
-    pts = curve_basis(N) @ control_points(params.coords)  # B(t_i), shape (N, 2)
+    ctrl = control_points(params.coords)
+    pts = curve_basis(N) @ ctrl  # B(t_i), shape (N, 2)
+    reachable = reachable_boxes(ctrl, boxes, margin) if prune else np.ones(len(boxes), dtype=bool)
+
+    penalties = np.zeros((N, len(boxes)))
+    penalties[:, reachable] = _penalties(pts, boxes[reachable], margin)
+    return pts, penalties
+
+
+def _penalties(pts: np.ndarray, boxes: np.ndarray, margin: float) -> np.ndarray:
+    """Penalty of every sample against every box, of size (N, M), as in lines 11-17 of Algorithm 2."""
+
     x, y = pts[:, 0:1], pts[:, 1:2]  # (N, 1) to broadcast against the M boxes
     x1, x2, y1, y2 = boxes.T
 
     vx = np.maximum(0.0, np.minimum(x - x1 + margin, x2 - x + margin))
     vy = np.maximum(0.0, np.minimum(y - y1 + margin, y2 - y + margin))
-    return pts, np.minimum(vx, vy)
+    return np.minimum(vx, vy)
 
 
-def box_penalties(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1) -> np.ndarray:
+def box_penalties(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1, prune: bool = True) -> np.ndarray:
     """Penalty V_A of each box, as in equation (3): a vector of size M."""
 
-    return sample_penalties(params, boxes, N=N, margin=margin)[1].mean(axis=0)
+    return sample_penalties(params, boxes, N=N, margin=margin, prune=prune)[1].mean(axis=0)
 
 
-def penalty(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1) -> float:
-    """Total penalty V_total of Algorithm 2: the average of the penalty of every box."""
+def penalty(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float = 0.1, prune: bool = True) -> float:
+    """Total penalty V_total of Algorithm 2: the average of the penalty of every box.
 
-    return float(box_penalties(params, boxes, N=N, margin=margin).mean())
+    With `prune`, only the (sample, box) pairs that can be non-zero are computed, in two stages:
+        1. boxes outside the bounding rectangle of the control points are skipped (convex hull property)
+        2. the samples are split in chunks of CHUNK_SAMPLES, and each chunk is only compared
+           against the boxes that overlap the chunk's own bounding rectangle
+    The skipped pairs are exactly 0, so the result is the same as without pruning.
+    """
+
+    if not prune:
+        return float(box_penalties(params, boxes, N=N, margin=margin, prune=False).mean())
+
+    ctrl = control_points(params.coords)
+    candidates = boxes[reachable_boxes(ctrl, boxes, margin)]
+    if len(candidates) == 0:
+        return 0.0
+
+    # Chunks of samples, padding the last one with NaN (fmin/fmax below turn the padding into 0)
+    pts = curve_basis(N) @ ctrl
+    chunk_count = -(-N // CHUNK_SAMPLES)
+    padded = np.full((chunk_count * CHUNK_SAMPLES, 2), np.nan)
+    padded[:N] = pts
+    chunks = padded.reshape(chunk_count, CHUNK_SAMPLES, 2)
+    lower, upper = np.nanmin(chunks, axis=1), np.nanmax(chunks, axis=1)  # (chunk_count, 2)
+
+    x1, x2, y1, y2 = candidates.T
+    overlap = (
+        (x1 - margin <= upper[:, 0:1]) & (x2 + margin >= lower[:, 0:1])
+        & (y1 - margin <= upper[:, 1:2]) & (y2 + margin >= lower[:, 1:2])
+    )  # (chunk_count, candidates)
+    chunk_index, box_index = np.nonzero(overlap)
+    if chunk_index.size == 0:
+        return 0.0
+
+    # One row per overlapping (chunk, box) pair
+    x, y = chunks[chunk_index, :, 0], chunks[chunk_index, :, 1]
+    bx1, bx2, by1, by2 = (column[:, None] for column in candidates[box_index].T)
+    vx = np.fmax(0.0, np.fmin(x - bx1 + margin, bx2 - x + margin))
+    vy = np.fmax(0.0, np.fmin(y - by1 + margin, by2 - y + margin))
+    return float(np.fmin(vx, vy).sum() / (N * len(boxes)))
 
 
 class Args(BaseModel):

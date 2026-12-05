@@ -56,7 +56,8 @@ class Playground:
         self.dragging: int | None = None
 
         self.fig, self.ax = plt.subplots(figsize=(12, 8))
-        self.fig.canvas.manager.set_window_title(f"playground - {title}")
+        if self.fig.canvas.manager is not None:  # None when there is no window (e.g. saving to a file)
+            self.fig.canvas.manager.set_window_title(f"playground - {title}")
 
         # Boxes and their margins are created once and only recoloured on every update
         self.box_patches = PatchCollection(
