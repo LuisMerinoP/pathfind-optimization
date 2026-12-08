@@ -1,6 +1,7 @@
 """Builds the zips of the project.
 
-    app zip    path-planning-de.zip: the comparison app ready to send to another user
+    app zip    path-planning-de-comparison-app.zip: the comparison app ready to send to another user
+               (it unzips into a folder with the same name)
     full zip   path-planning-de-full.zip (--full): all the files tracked by git (code, report,
                figures and saved runs) plus EVALUATION.txt, for whoever evaluates the work
 
@@ -16,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "path-planning-de"
+NAME = "path-planning-de-comparison-app"
 
 # (source, path inside the zip)
 FILES = [

@@ -213,7 +213,7 @@ It takes the same DE options as `differential_evolution.py` (`--pop`, `-F`, `--c
 uv run python app/compare_app.py
 ```
 
-To send it to another user, build the zip and send `dist/path-planning-de.zip`; the user only needs [uv](https://docs.astral.sh/uv/) and runs `run.sh` (Linux / macOS) or `run.bat` (Windows), as explained in its `README.txt`:
+To send it to another user, build the zip and send `dist/path-planning-de-comparison-app.zip` (it unzips into a folder with the same name); the user only needs [uv](https://docs.astral.sh/uv/) and runs `run.sh` (Linux / macOS) or `run.bat` (Windows), as explained in its `README.txt`:
 
 ```bash
 uv run python app/build_zip.py

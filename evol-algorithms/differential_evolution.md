@@ -795,7 +795,7 @@ During the run both cases are animated live (the population in green / red, the 
 
 ![The comparison app after a run on scenario 3](../report/figures/app.png)
 
-The app is shipped as a zip (`uv run python app/build_zip.py` builds `dist/path-planning-de.zip`). The receiver only needs [uv](https://docs.astral.sh/uv/): `run.sh` (Linux / macOS) or `run.bat` (Windows) installs Python and the libraries on the first start, and the `README.txt` inside explains every option. From the project it starts with `uv run python app/compare_app.py`.
+The app is shipped as a zip (`uv run python app/build_zip.py` builds `dist/path-planning-de-comparison-app.zip`, which unzips into a folder with the same name). The receiver only needs [uv](https://docs.astral.sh/uv/): `run.sh` (Linux / macOS) or `run.bat` (Windows) installs Python and the libraries on the first start, and the `README.txt` inside explains every option. From the project it starts with `uv run python app/compare_app.py`.
 
 ## 5. Conclusions
 
