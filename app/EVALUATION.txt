@@ -1,0 +1,64 @@
+Robot path planning with Differential Evolution - full project
+==============================================================
+
+This package contains all the code of the work, the report, its figures and the
+results of every run, so that the work can be read, checked and reproduced.
+
+
+1. The report
+-------------
+
+  evol-algorithms/differential_evolution.md
+
+Its figures are in report/figures/ (the report links to them with relative paths, so
+keep the folder structure). It is best read with a Markdown viewer (for example the
+preview of VS Code, or GitHub): the colored rows of its tables are written in LaTeX.
+
+
+2. Setup (once)
+---------------
+
+Everything runs with uv (https://docs.astral.sh/uv/), which installs Python and the
+libraries:
+
+  Linux / macOS:   curl -LsSf https://astral.sh/uv/install.sh | sh
+  Windows:         powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+
+Then, from this folder:
+
+  uv sync
+
+All the commands below run from this folder with "uv run python ...". README.md
+explains every script and its options.
+
+
+3. Checking the results
+-----------------------
+
+Every run of the studies is saved in report/figures/**/runs.json (and the tables of the
+report in the table.md / comparison tables next to them), so the numbers of the report
+can be checked without running anything.
+
+The commands that produce each part of the report are listed in its last section,
+"6. How to reproduce". The studies skip the runs that are already saved, so running them
+as they are only redraws the tables and figures (a few seconds). To recompute everything
+from scratch, delete the runs.json files first:
+
+  Section 2.1   uv run python evol-algorithms/parameter_study.py --variant random
+                uv run python evol-algorithms/parameter_study.py --variant random-best
+  Section 2.2   uv run python evol-algorithms/pushout_comparison.py
+  Part 3        uv run python evol-algorithms/design_choices.py
+  Part 4        uv run python evol-algorithms/report_experiments.py
+  Figure 3.3    uv run python evol-algorithms/pruning_figure.py
+
+Recomputing every study takes a few hours (mostly the push-out repair runs of
+section 2.2). Every run is deterministic: the same seed and options give the same result.
+
+
+4. Trying it interactively
+--------------------------
+
+  One run                      uv run python evol-algorithms/differential_evolution.py -p scenarios/scenario3.csv --seed 1 --push-init 1.0 --strategy best
+  Watch a run live             uv run python evol-algorithms/de_driver.py -p scenarios/scenario3.csv --seed 1 --push-init 1.0 --strategy best
+  Compare two configurations   uv run python app/compare_app.py
+  Drag a path by hand          uv run python scripts/playground.py -p scenarios/scenario3.csv

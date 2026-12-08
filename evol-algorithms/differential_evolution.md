@@ -693,7 +693,7 @@ The answers to the points of the assignment's "Submission" section, for the best
 - **Bounds [-100, 100]:** repair. Every trial is clipped to the bounds after the crossover, so this constraint can never be violated.
 - **Obstacles:** penalty plus Deb's feasibility rules. The penalty is Algorithm 2; the selection compares a trial with its target with Deb's rules (a valid path beats an invalid one, the shorter wins between valid ones, the lower penalty wins between invalid ones), so no penalty weight has to be tuned (section 1.7).
 - **Initialization (push-out seeding):** every individual starts from the straight line between start and goal plus noise, pushed out of the boxes (section 1.9). The initial population is therefore already inside the obstacle field and (mostly) valid; from there on it is regular DE.
-- **Margin:** the optimization uses a larger margin (ε = e⁻²) than the validation (ε = 0.1), as recommended in the assignment, so the solution stays valid at the higher resolution (section 1.8).
+- **Margin:** the assignment recommends optimizing with a larger margin than the 0.1 of the validation, so that the solution stays valid at the higher resolution. We use ε = e⁻² ≈ 0.135, about 35% larger than 0.1 (section 1.8).
 
 ### 4.2 Feasible solution of each scenario
 
@@ -749,6 +749,30 @@ The convergence speed of each parameter is analysed in section 2.1 (convergence 
 - **NP** scales the cost per generation: against function evaluations, NP 40 converges as fast as NP 80 in scenarios 1 and 2, and NP 160 is slower, except in scenario 3, where it is the only population size that reaches the short route without the push-out.
 - **Push-out seeding** converges with the fewest evaluations of the three methods (scenario 3: about 23 000 evaluations to reach the best length with strategy best, against about 65 000 for push-out repair).
 
+**Statistical analysis.** The table gives, for every parameter value of section 2.1 (plain DE, one parameter changed at a time), the function evaluations to converge (until the best length is within 0.1% of the run's final length): mean ± standard deviation over the runs that end with a valid path, with the number of those runs in brackets. Scenario 3 is left out, because most plain DE runs there do not end with a valid path. Generated with `python evol-algorithms/parameter_study.py --statistics`.
+
+| Parameter | Value | Scenario 1, baseline rand | Scenario 2, baseline rand | Scenario 1, baseline best | Scenario 2, baseline best |
+| --- | --- | --- | --- | --- | --- |
+| F (scale factor) | 0.5 | 10 768 ± 1 059 (5) | 18 400 ± 1 521 (5) | 2 352 ± 968 (5) | 4 040 ± 853 (4) |
+| F (scale factor) | 0.7 | 16 880 ± 2 774 (5) | 22 747 ± 1 835 (3) | 5 600 ± 1 107 (5) | 11 168 ± 2 435 (5) |
+| F (scale factor) | 0.9 | 18 384 ± 5 274 (5) | 5 420 ± 6 173 (4) | 14 400 ± 2 101 (5) | 22 384 ± 1 267 (5) |
+| CR (crossover rate) | 0.3 | 17 936 ± 2 688 (5) | 10 176 ± 7 618 (5) | 10 736 ± 4 406 (5) | 19 776 ± 2 378 (5) |
+| CR (crossover rate) | 0.5 | 17 520 ± 5 176 (5) | 1 696 ± 3 479 (5) | 18 064 ± 4 140 (5) | 20 912 ± 1 817 (5) |
+| CR (crossover rate) | 0.7 | 20 272 ± 1 677 (5) | 12 560 ± 10 294 (5) | 11 520 ± 3 042 (5) | 22 144 ± 2 009 (5) |
+| CR (crossover rate) | 0.9 | 16 880 ± 2 774 (5) | 22 747 ± 1 835 (3) | 5 600 ± 1 107 (5) | 11 168 ± 2 435 (5) |
+| NP (population size) | 40 | 9 432 ± 862 (5) | 11 296 ± 1 143 (5) | 2 800 ± 828 (5) | 5 168 ± 946 (5) |
+| NP (population size) | 80 | 16 880 ± 2 774 (5) | 22 747 ± 1 835 (3) | 5 600 ± 1 107 (5) | 11 168 ± 2 435 (5) |
+| NP (population size) | 160 | 36 928 ± 4 453 (5) | 34 784 ± 20 331 (5) | 10 880 ± 1 764 (5) | 23 808 ± 3 227 (5) |
+| strategy | rand | 16 880 ± 2 774 (5) | 22 747 ± 1 835 (3) | 16 880 ± 2 774 (5) | 22 747 ± 1 835 (3) |
+| strategy | best | 5 600 ± 1 107 (5) | 11 168 ± 2 435 (5) | 5 600 ± 1 107 (5) | 11 168 ± 2 435 (5) |
+
+- **Strategy is the clearest effect:** strategy best converges with 2–3 times fewer evaluations than strategy rand (scenario 1: 5 600 ± 1 107 against 16 880 ± 2 774; scenario 2: 11 168 ± 2 435 against 22 747 ± 1 835). The difference is several standard deviations, so it is far larger than the variation between runs.
+- **F has a clear ordering with strategy best:** 0.5 converges fastest, 0.9 slowest (scenario 1: 2 352, 5 600 and 14 400 evaluations; scenario 2: 4 040, 11 168 and 22 384), again with differences much larger than the standard deviations. With strategy rand, F 0.5 is also the fastest.
+- **NP scales the cost:** the evaluations to converge grow roughly in proportion to NP (strategy best, scenario 1: 2 800, 5 600 and 10 880 for NP 40, 80 and 160), i.e. all population sizes need a similar number of generations, so the smaller populations converge with fewer evaluations.
+- **CR below 0.9** converges more slowly with strategy best (scenario 1: 10 700–18 100 evaluations against 5 600).
+- **Fast is not always good:** a few settings with strategy rand converge with very few evaluations but a very large spread (scenario 2: CR 0.5, 1 696 ± 3 479; F 0.9, 5 420 ± 6 173). Their runs stop improving early in a longer route (medians 14.1 and 16.3 in section 2.1): the convergence is premature, not efficient. The convergence speed must therefore be read together with the final length.
+- **Limitation:** with only 5 runs per setting (fewer when some runs are not valid), the standard deviations are rough estimates; only the differences of several standard deviations (strategy, F with strategy best, NP) should be taken as established.
+
 ### 4.6 Intermediate solutions
 
 Best path of the population at the start (straight line), after the push-out (generation 0) and at generations 10, 50 and 300 (seed 1):
@@ -792,6 +816,7 @@ All the commands run from the project root (see `README.md` for the setup with u
 | Part 3 (clusters and straight line start) | `uv run python evol-algorithms/design_choices.py` |
 | Part 4 (final solutions and figures) | `uv run python evol-algorithms/report_experiments.py` |
 | Figure of section 3.3 (pruning) | `uv run python evol-algorithms/pruning_figure.py` |
+| Statistical analysis of point 4.5 | `uv run python evol-algorithms/parameter_study.py --statistics` |
 | One optimization run | `uv run python evol-algorithms/differential_evolution.py -p scenarios/scenario3.csv --seed 1 --push-init 1.0 --strategy best` |
 | Watch a run live | `uv run python evol-algorithms/de_driver.py -p scenarios/scenario3.csv --seed 1 --push-init 1.0 --strategy best` |
 | Compare two configurations side by side | `uv run python app/compare_app.py` (or the zip built with `uv run python app/build_zip.py`) |

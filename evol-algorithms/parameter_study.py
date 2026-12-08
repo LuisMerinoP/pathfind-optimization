@@ -317,6 +317,40 @@ def best_paths_overview(variant: str):
     plt.close(fig)
 
 
+def convergence_statistics(scenarios: tuple[int, ...] = (1, 2)) -> str:
+    """Table of the evaluations to converge per parameter value: mean ± standard deviation over the runs.
+
+    Only the runs that end with a valid path are counted, so that the long detours do not distort the
+    numbers; scenario 3 is left out because most plain DE runs there do not end with a valid path.
+    """
+
+    studies = [("random", "rand"), ("random-best", "best")]
+    data = {
+        (variant, scenario): [RunSummary.model_validate(run) for run in json.loads(
+            (ROOT / "report" / "figures" / variant / f"scenario{scenario}" / "runs.json").read_text())]
+        for variant, _ in studies for scenario in scenarios
+    }
+    columns = [(variant, scenario) for variant, _ in studies for scenario in scenarios]
+    header = " | ".join(f"Scenario {scenario}, baseline {label}" for variant, label in studies for scenario in scenarios)
+    rows = [f"| Parameter | Value | {header} |", "| --- | --- | " + " | ".join("---" for _ in columns) + " |"]
+    for name, field, _, values in VALUES:
+        for value in values:
+            cells = []
+            for variant, scenario in columns:
+                base = VARIANTS[variant]
+                update = {} if value == getattr(base, field) else {field: value}
+                evaluations = [run.convergence_evaluations for run in group(data[(variant, scenario)], update)
+                               if run.valid and run.convergence_evaluations is not None]
+                if len(evaluations) >= 2:
+                    cells.append(f"{np.mean(evaluations):,.0f} ± {np.std(evaluations, ddof=1):,.0f} ({len(evaluations)})".replace(",", " "))
+                elif evaluations:
+                    cells.append(f"{evaluations[0]:,.0f} (1)".replace(",", " "))
+                else:
+                    cells.append("–")
+            rows.append(f"| {name} | {value} | " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
 def redraw(scenario: int, variant: str, boxes: np.ndarray, runs: list[RunSummary], out: Path):
     base, combinations = VARIANTS[variant], COMBINATIONS.get(variant, [])
     (out / "table.md").write_text(table(runs, base, combinations) + "\n")
@@ -330,7 +364,17 @@ if __name__ == "__main__":
     parser.add_argument("--variant", choices=list(VARIANTS), default="random")
     parser.add_argument("--scenarios", nargs="+", type=int, default=[1, 2, 3])
     parser.add_argument("--seeds", help="Runs per setting.", default=5, type=int)
+    parser.add_argument(
+        "--statistics", action="store_true",
+        help="Only write report/figures/convergence_statistics.md from the saved runs of both plain DE studies.",
+    )
     raw = parser.parse_args()
+
+    if raw.statistics:
+        path = ROOT / "report" / "figures" / "convergence_statistics.md"
+        path.write_text(convergence_statistics() + "\n")
+        print(path.read_text())
+        sys.exit()
 
     for scenario in raw.scenarios:
         boxes = Scenario.from_csv(ROOT / "scenarios" / f"scenario{scenario}.csv").as_array()
