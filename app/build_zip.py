@@ -37,7 +37,7 @@ FILES = [
 
 
 FULL_NAME = "path-planning-de-full"
-FULL_EXCLUDED = {"report.md"}  # superseded by evol-algorithms/differential_evolution.md
+FULL_EXCLUDED = {"report.md", "app/EVALUATION.txt"}  # report.md is superseded by the main document; EVALUATION.txt goes at the top
 
 
 def full_files() -> list[tuple[str, str]]:
