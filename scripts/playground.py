@@ -18,6 +18,10 @@ Mouse:
 Keys:
     P            print the current 8 coordinates (ready to paste after -x)
     R            reset to the initial control points
+    L            set the path to the straight line from start to goal
+    G            one push-out step (see push_out.py)
+    H            push out step by step, animated, until feasible (press again to stop)
+    C            toggle push-out by clusters of connected boxes / box by box
 """
 
 import argparse
@@ -32,11 +36,14 @@ from pydantic import BaseModel, NonNegativeFloat, PositiveInt
 from path_length import PathParams, path_length
 from pathviz import START, GOAL, bezier, control_points
 from penalty import Scenario, sample_penalties
+from push_out import STRAIGHT_LINE, push_step
 
 PICK_RADIUS_PX = 12
 CURVE_SAMPLES = 1000  # resolution used only to draw the curve
 BOX_FACE = (0.78, 0.78, 0.78, 1.0)
 HIT_FACE = np.array([0.85, 0.15, 0.15])
+PUSH_INTERVAL_MS = 80  # time between steps of the animated push-out
+MAX_PUSH_STEPS = 300
 
 
 class Args(BaseModel):
@@ -54,6 +61,9 @@ class Playground:
         self.N = N
         self.margin = margin
         self.dragging: int | None = None
+        self.push_steps = 0
+        self.push_clusters = True
+        self.pushing = False
 
         self.fig, self.ax = plt.subplots(figsize=(12, 8))
         if self.fig.canvas.manager is not None:  # None when there is no window (e.g. saving to a file)
@@ -95,6 +105,8 @@ class Playground:
         self.fig.canvas.mpl_connect("motion_notify_event", self.on_motion)
         self.fig.canvas.mpl_connect("button_release_event", self.on_release)
         self.fig.canvas.mpl_connect("key_press_event", self.on_key)
+        self.push_timer = self.fig.canvas.new_timer(interval=PUSH_INTERVAL_MS)
+        self.push_timer.add_callback(self.on_push_tick)
 
         self.update()
         self.ax.legend(loc="lower right", fontsize=8, framealpha=0.9)
@@ -141,15 +153,40 @@ class Playground:
             faces[hit, :3] = (1 - alpha[:, None]) * np.array(BOX_FACE[:3]) + alpha[:, None] * HIT_FACE
         self.box_patches.set_facecolors(faces)
 
-        feasible = penalty == 0.0
-        self.curve.set_color("C2" if feasible else "C3")
+        self.feasible = penalty == 0.0
+        self.curve.set_color("C2" if self.feasible else "C3")
         self.info.set_text(
             f"length   {length:.6f}\n"
             f"penalty  {penalty:.6e}\n"
             f"boxes    {hit.sum()} / {len(self.boxes)} hit\n"
-            f"feasible {'yes' if feasible else 'no'}"
+            f"feasible {'yes' if self.feasible else 'no'}\n"
+            f"push     {self.push_steps} steps, {'clusters' if self.push_clusters else 'box by box'}"
+            f"{'  (pushing...)' if self.pushing else ''}\n"
+            f"keys     G step, H animate, L line, C mode"
         )
         self.fig.canvas.draw_idle()
+
+    def push(self):
+        coords = push_step(self.free.ravel(), self.boxes, N=self.N, margin=self.margin, clusters=self.push_clusters)
+        self.free = coords.reshape(-1, 2)
+        self.push_steps += 1
+        self.update()
+
+    def set_pushing(self, pushing: bool):
+        self.pushing = pushing
+        if pushing:
+            self.push_timer.start()
+        else:
+            self.push_timer.stop()
+        self.update()
+
+    def on_push_tick(self):
+        if not self.pushing:
+            return
+        if self.feasible or self.push_steps >= MAX_PUSH_STEPS:
+            self.set_pushing(False)
+            return
+        self.push()
 
     def on_press(self, event):
         if event.inaxes is not self.ax or event.button != 1 or self.ax.get_navigate_mode() is not None:
@@ -164,6 +201,7 @@ class Playground:
         if self.dragging is None or event.inaxes is not self.ax:
             return
         self.free[self.dragging] = np.clip([event.xdata, event.ydata], -100.0, 100.0)
+        self.push_steps = 0
         self.update()
 
     def on_release(self, _event):
@@ -172,8 +210,17 @@ class Playground:
     def on_key(self, event):
         if event.key == "p":
             print(" ".join(f"{c:.4f}" for c in self.free.ravel()))
-        elif event.key == "r":
-            self.free = self.initial.copy()
+        elif event.key in ("r", "l"):
+            self.free = (self.initial if event.key == "r" else np.array(STRAIGHT_LINE).reshape(-1, 2)).copy()
+            self.push_steps = 0
+            self.set_pushing(False)
+        elif event.key == "g":
+            self.set_pushing(False)
+            self.push()
+        elif event.key == "h":
+            self.set_pushing(not self.pushing)
+        elif event.key == "c":
+            self.push_clusters = not self.push_clusters
             self.update()
 
 

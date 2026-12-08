@@ -6,12 +6,17 @@ Runs DE live from a seed and animates it:
     - the best individual is drawn in bold, with its control points
     - the bottom plot is the progress curve (best length and penalty)
 
+With --push-init, the push-out of the seeded individuals is shown first, as negative
+generations: from the straight line (plus noise) to paths clear of the boxes, then DE starts
+at generation 0.
+
 Every generation is stored, so you can go back and forth with the slider or the arrow keys.
 
 Usage:
     python de_driver.py                                   # scenario 1, random seed
     python de_driver.py --seed 1
     python de_driver.py -p ../scenarios/scenario2.csv --seed 1 -g 500 --interval 50
+    python de_driver.py -p ../scenarios/scenario3.csv --seed 1 --push-init 1.0 --push-noise 2 --push-steps 200
 
 Keys:
     Space        play / pause
@@ -20,7 +25,6 @@ Keys:
 """
 
 import argparse
-from math import exp
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -30,7 +34,9 @@ from matplotlib.patches import Rectangle
 from matplotlib.widgets import Slider
 from pydantic import BaseModel, PositiveInt
 
-from differential_evolution import DEConfig, FloatArray, GenerationState, evolve
+from differential_evolution import (
+    DEConfig, FloatArray, GenerationState, add_config_arguments, best_index, config_from_arguments, evaluate, evolve,
+)
 from pathviz import GOAL, START, bezier, control_points
 from penalty import Scenario
 
@@ -46,7 +52,11 @@ class Driver:
         self.config = config
         self.generator = evolve(boxes, config)
         self.states: list[GenerationState] = [next(self.generator)]
-        self.current = 0
+        # Push-out steps of the seeding, shown as generations -seeding_steps .. -1
+        self.seeding = self.states[0].seeding
+        self.seeding_steps = len(self.seeding)
+        self.seeding_evaluations: dict[int, tuple[FloatArray, FloatArray]] = {}
+        self.current = -self.seeding_steps
         self.playing = True
         self.syncing_slider = False
 
@@ -61,7 +71,7 @@ class Driver:
         self.setup_scene(title)
         self.setup_progress()
 
-        self.slider = Slider(ax_slider, "generation", 0, config.generations, valinit=0, valstep=1)
+        self.slider = Slider(ax_slider, "generation", -self.seeding_steps, config.generations, valinit=self.current, valstep=1)
         self.slider.on_changed(self.on_slider)
 
         self.fig.canvas.mpl_connect("key_press_event", self.on_key)
@@ -69,7 +79,7 @@ class Driver:
         self.timer.add_callback(self.on_tick)
         self.timer.start()
 
-        self.show(0)
+        self.show(self.current)
 
     # ------------------------------------------------------------ setup
     def setup_scene(self, title: str):
@@ -139,29 +149,59 @@ class Driver:
             self.states.append(state)
         return len(self.states) - 1
 
+    def seeding_evaluation(self, step: int) -> tuple[FloatArray, FloatArray]:
+        """Lengths and penalties of the population at a push-out step of the seeding (computed once)."""
+
+        if step not in self.seeding_evaluations:
+            config = self.config
+            evaluations = [evaluate(individual, self.boxes, config.samples, config.margin, config.prune) for individual in self.seeding[step]]
+            self.seeding_evaluations[step] = (
+                np.array([evaluation.length for evaluation in evaluations]), np.array([evaluation.penalty for evaluation in evaluations]),
+            )
+        return self.seeding_evaluations[step]
+
     def show(self, generation: int):
-        self.current = min(generation, self.compute_until(generation))
-        state = self.states[self.current]
-        stats = state.stats
+        status = f"{'playing' if self.playing else 'paused'}  (space, left/right, slider)"
+        generation = max(generation, -self.seeding_steps)
 
-        curves = [bezier(control_points(individual), np.linspace(0.0, 1.0, CURVE_SAMPLES)) for individual in state.population]
+        if generation < 0:
+            self.current = generation
+            step = self.seeding_steps + generation
+            population = self.seeding[step]
+            lengths, penalties = self.seeding_evaluation(step)
+            best = best_index(lengths, penalties)
+            text = (
+                f"seeding     push-out step {step + 1} / {self.seeding_steps}\n"
+                f"best length {lengths[best]:.6f}\n"
+                f"penalty     {penalties[best]:.3e}\n"
+                f"feasible    {int((penalties == 0.0).sum())} / {self.config.population_size}\n"
+                f"            (DE starts at generation 0)\n"
+                f"{status}"
+            )
+        else:
+            self.current = min(generation, self.compute_until(generation))
+            state = self.states[self.current]
+            stats = state.stats
+            population, penalties, best = state.population, state.penalties, state.best
+            text = (
+                f"generation  {stats.generation} / {self.config.generations}\n"
+                f"best length {stats.best_length:.6f}\n"
+                f"penalty     {stats.best_penalty:.3e}\n"
+                f"feasible    {stats.feasible_count} / {self.config.population_size}\n"
+                f"evaluations {stats.evaluations}\n"
+                f"{status}"
+            )
+
+        curves = [bezier(control_points(individual), np.linspace(0.0, 1.0, CURVE_SAMPLES)) for individual in population]
         self.population_curves.set_segments(curves)
-        self.population_curves.set_colors([FEASIBLE_COLOR if penalty == 0.0 else INFEASIBLE_COLOR for penalty in state.penalties])
+        self.population_curves.set_colors([FEASIBLE_COLOR if penalty == 0.0 else INFEASIBLE_COLOR for penalty in penalties])
 
-        best_ctrl = control_points(state.population[state.best])
+        best_ctrl = control_points(population[best])
         best_curve = bezier(best_ctrl, np.linspace(0.0, 1.0, CURVE_SAMPLES))
         self.best_polygon.set_data(best_ctrl[:, 0], best_ctrl[:, 1])
         self.best_curve.set_data(best_curve[:, 0], best_curve[:, 1])
-        self.best_curve.set_color("C2" if stats.best_penalty == 0.0 else "C3")
-
-        self.info.set_text(
-            f"generation  {stats.generation} / {self.config.generations}\n"
-            f"best length {stats.best_length:.6f}\n"
-            f"penalty     {stats.best_penalty:.3e}\n"
-            f"feasible    {stats.feasible_count} / {self.config.population_size}\n"
-            f"evaluations {stats.evaluations}\n"
-            f"{'playing' if self.playing else 'paused'}  (space, left/right, slider)"
-        )
+        self.best_curve.set_color("C2" if penalties[best] == 0.0 else "C3")
+        self.info.set_text(text)
 
         self.update_progress()
 
@@ -178,7 +218,7 @@ class Driver:
 
         self.length_line.set_data(generations, lengths)
         self.penalty_line.set_data(generations, penalties)
-        self.cursor.set_xdata([self.current, self.current])
+        self.cursor.set_xdata([max(self.current, 0), max(self.current, 0)])
 
         feasible_lengths = [length for length in lengths if not np.isnan(length)]
         if feasible_lengths:
@@ -212,7 +252,7 @@ class Driver:
             self.show(self.current + 1)
         elif event.key == "left":
             self.playing = False
-            self.show(max(self.current - 1, 0))
+            self.show(self.current - 1)
 
 
 class Args(BaseModel):
@@ -225,27 +265,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Animate Differential Evolution optimizing the path of a scenario.")
 
     parser.add_argument("-p", "--path", help="Path to scenario file.", default=str(DEFAULT_SCENARIO))
-    parser.add_argument("--seed", help="Random seed, for reproducible runs.", default=None, type=int)
-    parser.add_argument(
-        "--prune", action=argparse.BooleanOptionalAction, default=True,
-        help="Skip the boxes the curve cannot reach when computing the penalty (same result, faster). Use --no-prune for the original computation.",
-    )
-    parser.add_argument("--pop", "--population-size", dest="population_size", help="Population size.", default=80, type=int)
-    parser.add_argument("-F", "--scale-factor", dest="scale_factor", help="Scale factor of the mutation.", default=0.7, type=float)
-    parser.add_argument("--cr", "--crossover-rate", dest="crossover_rate", help="Crossover rate.", default=0.9, type=float)
-    parser.add_argument("-g", "--generations", help="Number of generations.", default=300, type=int)
-    parser.add_argument("-n", "--samples", help="Resolution N for the length and penalty.", default=1000, type=int)
-    parser.add_argument("-m", "--margin", help="Safety margin used during the optimization.", default=exp(-2), type=float)
+    add_config_arguments(parser)
     parser.add_argument("--interval", help="Milliseconds between generations while playing.", default=100, type=int)
 
     raw = parser.parse_args()
     args = Args(
         path=raw.path, interval=raw.interval,
-        config=DEConfig(
-            population_size=raw.population_size, scale_factor=raw.scale_factor, crossover_rate=raw.crossover_rate,
-            generations=raw.generations, samples=raw.samples, margin=raw.margin, seed=raw.seed,
-            prune=raw.prune,
-        ),
+        config=config_from_arguments(raw),
     )
 
     boxes = Scenario.from_csv(args.path).as_array()

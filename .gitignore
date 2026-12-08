@@ -1,5 +1,8 @@
 /Assignment 2 - Constrained heuristic optimization.pdf
 /Slides_M3-Evolutionary_computation.pdf
 .venv/
-__pychache__
-/scripts/__pycache__
+__pycache__/
+# Build output of app/build_zip.py (rebuild it with: uv run python app/build_zip.py)
+dist/
+# Default output folder of evol-algorithms/differential_evolution.py
+evol-algorithms/results/

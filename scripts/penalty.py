@@ -15,8 +15,10 @@ import argparse
 from functools import lru_cache
 from math import comb
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 from pydantic import BaseModel, NonNegativeFloat, PositiveInt, model_validator
 
 from path_length import DEGREE, PathParams
@@ -144,10 +146,36 @@ def penalty(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float 
     if not prune:
         return float(box_penalties(params, boxes, N=N, margin=margin, prune=False).mean())
 
-    ctrl = control_points(params.coords)
-    candidates = boxes[reachable_boxes(ctrl, boxes, margin)]
-    if len(candidates) == 0:
-        return 0.0
+    pairs = chunk_penalties(control_points(params.coords), boxes, N, margin)
+    return float(pairs.values.sum() / (N * len(boxes)))
+
+
+class ChunkPenalties(NamedTuple):
+    """Penalties of the (chunk, box) pairs that can be non-zero; every other pair is exactly 0.
+
+    Each row is one pair: `box` is the index of the box in the scenario, and `sample` / `values`
+    hold the index and penalty of the CHUNK_SAMPLES samples of the chunk (padding has value 0).
+    """
+
+    sample: npt.NDArray[np.intp]  # (pairs, CHUNK_SAMPLES)
+    box: npt.NDArray[np.intp]  # (pairs,)
+    values: npt.NDArray[np.float64]  # (pairs, CHUNK_SAMPLES)
+
+
+def chunk_penalties(ctrl: np.ndarray, boxes: np.ndarray, N: int, margin: float) -> ChunkPenalties:
+    """Pruned penalty computation used by `penalty`, in two stages:
+
+    1. boxes outside the bounding rectangle of the control points are skipped (convex hull property)
+    2. the samples are split in chunks of CHUNK_SAMPLES, and each chunk is only compared
+       against the boxes that overlap the chunk's own bounding rectangle
+    """
+
+    empty = ChunkPenalties(
+        sample=np.empty((0, CHUNK_SAMPLES), dtype=np.intp), box=np.empty(0, dtype=np.intp), values=np.empty((0, CHUNK_SAMPLES))
+    )
+    candidates = np.flatnonzero(reachable_boxes(ctrl, boxes, margin))
+    if candidates.size == 0:
+        return empty
 
     # Chunks of samples, padding the last one with NaN (fmin/fmax below turn the padding into 0)
     pts = curve_basis(N) @ ctrl
@@ -157,21 +185,23 @@ def penalty(params: PathParams, boxes: np.ndarray, N: int = 2000, margin: float 
     chunks = padded.reshape(chunk_count, CHUNK_SAMPLES, 2)
     lower, upper = np.nanmin(chunks, axis=1), np.nanmax(chunks, axis=1)  # (chunk_count, 2)
 
-    x1, x2, y1, y2 = candidates.T
+    x1, x2, y1, y2 = boxes[candidates].T
     overlap = (
         (x1 - margin <= upper[:, 0:1]) & (x2 + margin >= lower[:, 0:1])
         & (y1 - margin <= upper[:, 1:2]) & (y2 + margin >= lower[:, 1:2])
     )  # (chunk_count, candidates)
-    chunk_index, box_index = np.nonzero(overlap)
+    chunk_index, candidate_index = np.nonzero(overlap)
     if chunk_index.size == 0:
-        return 0.0
+        return empty
 
     # One row per overlapping (chunk, box) pair
+    box = candidates[candidate_index]
     x, y = chunks[chunk_index, :, 0], chunks[chunk_index, :, 1]
-    bx1, bx2, by1, by2 = (column[:, None] for column in candidates[box_index].T)
+    bx1, bx2, by1, by2 = (column[:, None] for column in boxes[box].T)
     vx = np.fmax(0.0, np.fmin(x - bx1 + margin, bx2 - x + margin))
     vy = np.fmax(0.0, np.fmin(y - by1 + margin, by2 - y + margin))
-    return float(np.fmin(vx, vy).sum() / (N * len(boxes)))
+    sample = chunk_index[:, None] * CHUNK_SAMPLES + np.arange(CHUNK_SAMPLES)
+    return ChunkPenalties(sample=sample, box=box, values=np.fmin(vx, vy))
 
 
 class Args(BaseModel):

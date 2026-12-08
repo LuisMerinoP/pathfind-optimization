@@ -1,10 +1,11 @@
-"""Differential Evolution (DE/rand/1/bin) for the robot path-planning assignment.
+"""Differential Evolution (DE/rand/1/bin, or DE/best/1/bin with --strategy best) for the robot path-planning assignment.
 
 Each individual is the vector of the 8 free coordinates P1x, P1y, ..., P4x, P4y of
 the degree-5 Bezier curve. Every generation, for each individual (the target):
 
     1. mutation      mutant = base + scale_factor * (donor_a - donor_b)
-                     (base, donor_a and donor_b are random individuals, all different from the target)
+                     (base, donor_a and donor_b are random individuals, all different from the target;
+                     with --strategy best, base is the best individual of the population)
     2. crossover     trial takes each coordinate from the mutant with probability crossover_rate,
                      else from the target (one random coordinate always comes from the mutant)
     3. bounds        trial is clipped to [-100, 100]
@@ -20,6 +21,7 @@ Usage:
     python differential_evolution.py -p ../scenarios/scenario1.csv
     python differential_evolution.py -p ../scenarios/scenario3.csv -g 300 --pop 80 -F 0.7 --cr 0.9 --seed 1
     python differential_evolution.py -p ../scenarios/scenario3.csv --seed 1 --no-prune   # original penalty computation
+    python differential_evolution.py -p ../scenarios/scenario3.csv --seed 1 --push-init 0.5 --repair-rate 0.1
 """
 
 import argparse
@@ -29,6 +31,7 @@ import time
 from collections.abc import Iterator
 from math import exp
 from pathlib import Path
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -40,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from path_length import NUM_FREE_COORDS, PathParams, path_length  # noqa: E402
 from pathviz import control_points, plot_scene  # noqa: E402
 from penalty import Scenario, penalty  # noqa: E402
+from push_out import STRAIGHT_LINE, push_out, push_out_rollout  # noqa: E402
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -52,11 +56,22 @@ class DEConfig(BaseModel):
     population_size: int = Field(default=80, ge=4)  # DE/rand/1 needs 3 individuals besides the target
     scale_factor: float = Field(default=0.7, gt=0.0, le=2.0)
     crossover_rate: float = Field(default=0.9, ge=0.0, le=1.0)
+    strategy: Literal["rand", "best"] = "rand"  # base of the mutation: a random individual (DE/rand/1) or the best one (DE/best/1)
     generations: PositiveInt = 300
     samples: PositiveInt = 1000  # N_F and N_V used during the optimization
     margin: NonNegativeFloat = exp(-2)  # larger than 0.1 so the solution survives the validation
     seed: int | None = None
     prune: bool = True  # skip the boxes the curve cannot reach in the penalty: same result, only faster
+    push_init: float = Field(default=0.0, ge=0.0, le=1.0)  # fraction of the initial population seeded with push-out
+    push_noise: NonNegativeFloat = 2.0  # noise added to the straight line before pushing it out
+    repair_rate: float = Field(default=0.0, ge=0.0, le=1.0)  # probability of repairing a trial with push-out
+    push_steps: PositiveInt = 200  # maximum push-out steps per repair
+    seed_push: bool = True  # push the seeded individuals out of the boxes (False: only the straight line plus noise)
+    seed_start: Literal["line", "random"] = "line"  # seeded individuals start from the straight line plus noise, or at random
+    push_patience: PositiveInt | None = None  # repair: stop pushing a trial when it stalls for this many steps
+    push_min_improvement: float = Field(default=0.01, ge=0.0, lt=1.0)  # repair: minimum penalty drop over push_patience steps
+    push_clusters: bool = True  # push out of clusters of connected boxes instead of box by box
+    push_direction: Literal["shortest", "random", "rollout"] = "shortest"  # seeding: how each cluster's escape direction is chosen
 
 
 class Evaluation(BaseModel):
@@ -121,10 +136,23 @@ class GenerationState(BaseModel):
     population: FloatArray  # (population_size, 8)
     lengths: FloatArray
     penalties: FloatArray
+    # Generation 0 only: the population after every push-out step of the seeding (--push-init), for visualization
+    seeding: list[FloatArray] = Field(default_factory=list)
 
     @property
     def best(self) -> int:
         return best_index(self.lengths, self.penalties)
+
+
+def push_evaluations(steps: int, max_steps: int) -> int:
+    """Penalty computations of a push-out of `steps` steps, counted as function evaluations.
+
+    Every step computes the penalty twice: to check whether the curve is already valid, and to
+    compute the push. A push-out that stops before `max_steps` also makes a final check.
+    """
+
+    checks = steps + 1 if steps < max_steps else max_steps
+    return checks + steps
 
 
 def evolve(boxes: FloatArray, config: DEConfig) -> Iterator[GenerationState]:
@@ -135,33 +163,85 @@ def evolve(boxes: FloatArray, config: DEConfig) -> Iterator[GenerationState]:
 
     lower, upper = init_bounds(boxes)
     population = rng.uniform(lower, upper, size=(population_size, dimensions))
+    # Seeded individuals: the straight line plus noise, pushed out of the boxes
+    traces: list[tuple[int, list[FloatArray]]] = []
+    push_cost = 0  # penalty computations of the push-out, counted as function evaluations (not counted for rollout)
+    for index in range(round(config.push_init * population_size)):
+        if config.seed_start == "line":
+            start = np.array(STRAIGHT_LINE) + rng.normal(0.0, config.push_noise, size=dimensions)
+        else:
+            start = rng.uniform(lower, upper)
+        trace: list[FloatArray] = []
+        if not config.seed_push:
+            population[index] = start
+        elif config.push_direction == "rollout" and config.push_clusters:
+            population[index] = push_out_rollout(
+                start, boxes, N=config.samples, margin=config.margin, max_steps=config.push_steps, trace=trace
+            )[0]
+        else:
+            population[index], steps = push_out(
+                start, boxes, N=config.samples, margin=config.margin, max_steps=config.push_steps, clusters=config.push_clusters,
+                rng=rng if config.push_direction == "random" else None, trace=trace,
+            )
+            push_cost += push_evaluations(steps, config.push_steps)
+        traces.append((index, trace))
+
+    # Population after every push-out step (individuals that are done keep their final position)
+    seeding: list[FloatArray] = []
+    for step in range(max((len(trace) for _, trace in traces), default=0)):
+        frame = population.copy()
+        for index, trace in traces:
+            frame[index] = trace[min(step, len(trace) - 1)]
+        seeding.append(frame)
+
     initial = [evaluate(individual, boxes, config.samples, config.margin, config.prune) for individual in population]
     lengths = np.array([evaluation.length for evaluation in initial])
     penalties = np.array([evaluation.penalty for evaluation in initial])
-    evaluations = population_size
+    evaluations = population_size + push_cost
 
-    def snapshot(generation: int) -> GenerationState:
+    def snapshot(generation: int, seeding: list[FloatArray] | None = None) -> GenerationState:
         best = best_index(lengths, penalties)
         stats = GenerationStats(
             generation=generation, evaluations=evaluations, best_length=lengths[best],
             best_penalty=penalties[best], feasible_count=int((penalties == 0.0).sum()),
         )
-        return GenerationState(stats=stats, population=population.copy(), lengths=lengths.copy(), penalties=penalties.copy())
+        return GenerationState(
+            stats=stats, population=population.copy(), lengths=lengths.copy(), penalties=penalties.copy(), seeding=seeding or []
+        )
 
-    yield snapshot(0)
+    yield snapshot(0, seeding)
     everyone = np.arange(population_size)
     for generation in range(1, config.generations + 1):
-        # Mutation: base, donor_a and donor_b are three distinct individuals, all different from the target
-        picks = np.array([
-            rng.choice(np.delete(everyone, target), size=3, replace=False) for target in range(population_size)
-        ])
-        base, donor_a, donor_b = population[picks[:, 0]], population[picks[:, 1]], population[picks[:, 2]]
+        # Mutation: base, donor_a and donor_b are three distinct individuals, all different from the target.
+        # DE/rand/1: the base is random; DE/best/1: the base is the best individual, and the donors are
+        # drawn from the others
+        if config.strategy == "rand":
+            picks = np.array([
+                rng.choice(np.delete(everyone, target), size=3, replace=False) for target in range(population_size)
+            ])
+            base, donor_a, donor_b = population[picks[:, 0]], population[picks[:, 1]], population[picks[:, 2]]
+        else:
+            best = best_index(lengths, penalties)
+            picks = np.array([
+                rng.choice(np.setdiff1d(everyone, [target, best]), size=2, replace=False) for target in range(population_size)
+            ])
+            base, donor_a, donor_b = population[best], population[picks[:, 0]], population[picks[:, 1]]
         mutant = base + config.scale_factor * (donor_a - donor_b)
 
         # Binomial crossover, forcing at least one coordinate from the mutant
         from_mutant = rng.random((population_size, dimensions)) < config.crossover_rate
         from_mutant[everyone, rng.integers(dimensions, size=population_size)] = True
         trial = np.clip(np.where(from_mutant, mutant, population), -BOUND, BOUND)
+
+        # Repair operator: push some trials out of the boxes before they compete (Lamarckian: the repaired trial is kept)
+        if config.repair_rate > 0.0:
+            for target in np.flatnonzero(rng.random(population_size) < config.repair_rate):
+                trial[target], steps = push_out(
+                    trial[target], boxes, N=config.samples, margin=config.margin,
+                    max_steps=config.push_steps, clusters=config.push_clusters,
+                    patience=config.push_patience, min_improvement=config.push_min_improvement,
+                )
+                evaluations += push_evaluations(steps, config.push_steps)
 
         # One-to-one selection with Deb's rules
         for target in range(population_size):
@@ -226,7 +306,14 @@ def save_results(result: DEResult, validation: Evaluation, boxes: FloatArray, ou
     ax_length.set_ylabel("length")
     ax_length.legend(fontsize=8)
     ax_length.grid(alpha=0.3)
-    ax_penalty.semilogy(generations, [max(stats.best_penalty, 1e-12) for stats in result.history], color="C3")
+    penalties = [stats.best_penalty for stats in result.history]
+    if any(penalty > 0.0 for penalty in penalties):
+        ax_penalty.semilogy(generations, [penalty if penalty > 0.0 else np.nan for penalty in penalties], color="C3")
+    else:
+        # Nothing to plot on a log scale: say it instead of drawing a meaningless constant line
+        ax_penalty.text(0.5, 0.5, "the best path is valid (penalty 0) in every generation", transform=ax_penalty.transAxes,
+                        ha="center", va="center", fontsize=10, color="0.3")
+        ax_penalty.set_yticks([])
     ax_penalty.set_ylabel("penalty of the best (log)")
     ax_penalty.set_xlabel("generation")
     ax_penalty.grid(alpha=0.3)
@@ -246,6 +333,73 @@ def save_results(result: DEResult, validation: Evaluation, boxes: FloatArray, ou
     plt.close(fig)
 
 
+def add_config_arguments(parser: argparse.ArgumentParser):
+    """Command line options of DEConfig, shared by the scripts that run DE."""
+
+    defaults = DEConfig()
+    parser.add_argument("--seed", help="Random seed, for reproducible runs.", default=None, type=int)
+    parser.add_argument("--pop", "--population-size", dest="population_size", help="Population size.", default=defaults.population_size, type=int)
+    parser.add_argument("-F", "--scale-factor", dest="scale_factor", help="Scale factor of the mutation.", default=defaults.scale_factor, type=float)
+    parser.add_argument("--cr", "--crossover-rate", dest="crossover_rate", help="Crossover rate.", default=defaults.crossover_rate, type=float)
+    parser.add_argument(
+        "--strategy", choices=["rand", "best"], default=defaults.strategy,
+        help="Base of the mutation: a random individual (DE/rand/1, default) or the best individual (DE/best/1).",
+    )
+    parser.add_argument("-g", "--generations", help="Number of generations.", default=defaults.generations, type=int)
+    parser.add_argument("-n", "--samples", help="Resolution N for the length and penalty during the optimization.", default=defaults.samples, type=int)
+    parser.add_argument("-m", "--margin", help="Safety margin used during the optimization.", default=defaults.margin, type=float)
+    parser.add_argument(
+        "--prune", action=argparse.BooleanOptionalAction, default=defaults.prune,
+        help="Skip the boxes the curve cannot reach when computing the penalty (same result, faster). Use --no-prune for the original computation.",
+    )
+    parser.add_argument(
+        "--push-init", dest="push_init", default=defaults.push_init, type=float,
+        help="Fraction of the initial population started from the straight line (plus noise) and pushed out of the boxes.",
+    )
+    parser.add_argument(
+        "--push-noise", dest="push_noise", default=defaults.push_noise, type=float,
+        help="Standard deviation of the noise added to the straight line for --push-init.",
+    )
+    parser.add_argument(
+        "--repair-rate", dest="repair_rate", default=defaults.repair_rate, type=float,
+        help="Probability that a trial is pushed out of the boxes before the selection.",
+    )
+    parser.add_argument(
+        "--seed-start", dest="seed_start", choices=["line", "random"], default=defaults.seed_start,
+        help="Start of the seeded individuals (--push-init): the straight line plus noise (default), or random curves.",
+    )
+    parser.add_argument(
+        "--seed-push", dest="seed_push", action=argparse.BooleanOptionalAction, default=defaults.seed_push,
+        help="Push the seeded individuals (--push-init) out of the boxes (default); with --no-seed-push they are only the "
+        "straight line plus noise.",
+    )
+    parser.add_argument(
+        "--push-patience", dest="push_patience", default=defaults.push_patience, type=int,
+        help="Repair: stop pushing a trial when its penalty has not dropped by --push-min-improvement over this many steps.",
+    )
+    parser.add_argument(
+        "--push-min-improvement", dest="push_min_improvement", default=defaults.push_min_improvement, type=float,
+        help="Repair: minimum relative drop of the penalty over --push-patience steps to keep pushing.",
+    )
+    parser.add_argument(
+        "--push-steps", dest="push_steps", default=defaults.push_steps, type=int,
+        help="Maximum push-out steps for --push-init and --repair-rate.",
+    )
+    parser.add_argument(
+        "--push-clusters", dest="push_clusters", action=argparse.BooleanOptionalAction, default=defaults.push_clusters,
+        help="Push out of clusters of connected boxes (default), or box by box with --no-push-clusters.",
+    )
+    parser.add_argument(
+        "--push-direction", dest="push_direction", choices=["shortest", "random", "rollout"], default=defaults.push_direction,
+        help="When seeding with --push-init, how each cluster's escape direction is chosen: the shortest escape, at random "
+        "(favouring the shorter escape), or by trying both and keeping the one whose final path is best (rollout).",
+    )
+
+
+def config_from_arguments(raw: argparse.Namespace) -> DEConfig:
+    return DEConfig.model_validate({name: getattr(raw, name) for name in DEConfig.model_fields})
+
+
 class Args(BaseModel):
     path: Path
     out: Path | None
@@ -256,27 +410,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Optimize the Bezier path of a scenario with Differential Evolution.")
 
     parser.add_argument("-p", "--path", help="Path to scenario file. Should contain the coordinates for each box.", required=True)
-    parser.add_argument("--pop", "--population-size", dest="population_size", help="Population size.", default=80, type=int)
-    parser.add_argument("-F", "--scale-factor", dest="scale_factor", help="Scale factor of the mutation.", default=0.7, type=float)
-    parser.add_argument("--cr", "--crossover-rate", dest="crossover_rate", help="Crossover rate.", default=0.9, type=float)
-    parser.add_argument("-g", "--generations", help="Number of generations.", default=300, type=int)
-    parser.add_argument("-n", "--samples", help="Resolution N for the length and penalty during the optimization.", default=1000, type=int)
-    parser.add_argument("-m", "--margin", help="Safety margin used during the optimization.", default=exp(-2), type=float)
-    parser.add_argument("--seed", help="Random seed, for reproducible runs.", default=None, type=int)
-    parser.add_argument(
-        "--prune", action=argparse.BooleanOptionalAction, default=True,
-        help="Skip the boxes the curve cannot reach when computing the penalty (same result, faster). Use --no-prune for the original computation.",
-    )
+    add_config_arguments(parser)
     parser.add_argument("-o", "--out", help="Output folder (default: evol-algorithms/results/<scenario>).", default=None)
 
     raw = parser.parse_args()
     args = Args(
         path=raw.path, out=raw.out,
-        config=DEConfig(
-            population_size=raw.population_size, scale_factor=raw.scale_factor, crossover_rate=raw.crossover_rate,
-            generations=raw.generations, samples=raw.samples, margin=raw.margin, seed=raw.seed,
-            prune=raw.prune,
-        ),
+        config=config_from_arguments(raw),
     )
 
     boxes = Scenario.from_csv(args.path).as_array()

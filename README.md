@@ -121,6 +121,10 @@ uv run python scripts/playground.py -p scenarios/scenario3.csv -x 2 3 4 -2.5 6.5
 | Left mouse drag | Move a control point P1..P4 (P0 and P5 are fixed) |
 | `P` | Print the current 8 coordinates, ready to paste after `-x` |
 | `R` | Reset to the initial control points |
+| `L` | Set the path to the straight line from start to goal |
+| `G` | One push-out step (pushes the curve out of the boxes, see `scripts/push_out.py`) |
+| `H` | Push out step by step, animated, until feasible (press again to stop) |
+| `C` | Toggle push-out by clusters of connected boxes / box by box |
 
 ### `scripts/draw_boxes.py` — interactive scenario editor
 
@@ -200,3 +204,17 @@ It takes the same DE options as `differential_evolution.py` (`--pop`, `-F`, `--c
 | `Space` | Play / pause |
 | `Right` / `Left` | Next / previous generation |
 | Slider | Jump to any generation (computes the missing ones) |
+
+## Comparison app
+
+`app/compare_app.py` is a desktop window to compare two DE runs side by side: choose a scenario and the options of case A and case B (method, strategy, NP, F, CR, generations, seed, margin, N, clusters, pruning, or a preset), press "Run both" and watch both runs live. When both finish, a table compares them (validity, validated length, evaluations and time to converge, totals, best control points); the better value of each row is marked with a star. Each case runs in its own process, so their times are comparable.
+
+```bash
+uv run python app/compare_app.py
+```
+
+To send it to another user, build the zip and send `dist/path-planning-de.zip`; the user only needs [uv](https://docs.astral.sh/uv/) and runs `run.sh` (Linux / macOS) or `run.bat` (Windows), as explained in its `README.txt`:
+
+```bash
+uv run python app/build_zip.py
+```
